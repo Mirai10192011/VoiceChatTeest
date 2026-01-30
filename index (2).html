@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>SuikaHUB Voice Chat</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+body{
+  margin:0;
+  font-family:system-ui,sans-serif;
+  background:#0f172a;
+  color:white;
+  display:flex;
+  justify-content:center;
+  align-items:center;
+  height:100vh;
+}
+#app{
+  background:#020617;
+  width:320px;
+  padding:20px;
+  border-radius:16px;
+  text-align:center;
+  box-shadow:0 20px 40px rgba(0,0,0,.5);
+}
+button{
+  width:100%;
+  padding:12px;
+  margin-top:12px;
+  font-size:15px;
+  border:none;
+  border-radius:10px;
+  background:#2563eb;
+  color:white;
+  cursor:pointer;
+}
+button:disabled{opacity:.5}
+#status{
+  margin-top:12px;
+  font-size:13px;
+  opacity:.85;
+}
+</style>
+</head>
+<body>
+
+<div id="app">
+  <h2>🎧 Room1 Voice Chat</h2>
+  <button id="joinBtn">参加する</button>
+  <div id="status">未接続</div>
+</div>
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-app.js";
+import {
+  getFirestore, doc, getDoc, setDoc,
+  collection, addDoc, onSnapshot
+} from "https://www.gstatic.com/firebasejs/12.8.0/firebase-firestore.js";
+
+/* ===== Firebase ===== */
+const firebaseConfig = {
+  apiKey: "AIzaSyBNqF81Wiy6xAhSZZp8ACOcjNimD8miEHU",
+  authDomain: "suikahubvoicechat.firebaseapp.com",
+  projectId: "suikahubvoicechat",
+  storageBucket: "suikahubvoicechat.firebasestorage.app",
+  messagingSenderId: "637738036222",
+  appId: "1:637738036222:web:bad0f1617c8abdcfa4aeaf"
+};
+
+const app = initializeApp(firebaseConfig);
+const db = getFirestore(app);
+
+/* ===== UI ===== */
+const joinBtn = document.getElementById("joinBtn");
+const statusEl = document.getElementById("status");
+const setStatus = t => statusEl.textContent = t;
+
+/* ===== WebRTC ===== */
+let pc;
+let localStream;
+let remoteAudioAdded = false;
+
+/* ===== Firestore ===== */
+const roomRef = doc(db, "rooms", "Room1");
+const candidatesRef = collection(roomRef, "candidates");
+
+/* ===== 参加 ===== */
+joinBtn.onclick = async () => {
+  joinBtn.disabled = true;
+  setStatus("🎤 マイク取得中...");
+
+  localStream = await navigator.mediaDevices.getUserMedia({
+    audio:{
+      echoCancellation:true,
+      noiseSuppression:true,
+      autoGainControl:true
+    }
+  });
+
+  pc = new RTCPeerConnection({
+    iceServers:[{ urls:"stun:stun.l.google.com:19302" }]
+  });
+
+  // 自分の音声を送信（再生しない）
+  localStream.getTracks().forEach(t => pc.addTrack(t, localStream));
+
+  // 🔥 相手の音声だけ再生
+  pc.ontrack = e => {
+    if (remoteAudioAdded) return;
+    if (!pc.currentRemoteDescription) return;
+
+    const audio = document.createElement("audio");
+    audio.srcObject = e.streams[0];
+    audio.autoplay = true;
+    document.body.appendChild(audio);
+
+    remoteAudioAdded = true;
+  };
+
+  pc.onicecandidate = e => {
+    if(e.candidate){
+      addDoc(candidatesRef, e.candidate.toJSON());
+    }
+  };
+
+  const roomSnap = await getDoc(roomRef);
+
+  /* ===== 後から来た人（answer） ===== */
+  if(roomSnap.exists() && roomSnap.data().offer){
+    setStatus("📡 参加中...");
+
+    await pc.setRemoteDescription(roomSnap.data().offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+
+    await setDoc(roomRef, { answer }, { merge:true });
+    setStatus("🔊 通話中");
+
+  } else {
+    /* ===== 最初の人（offer） ===== */
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    await setDoc(roomRef, { offer });
+    setStatus("📡 接続待ち...");
+  }
+
+  /* ===== answer 受信 ===== */
+  onSnapshot(roomRef, async snap=>{
+    const data = snap.data();
+    if(data?.answer && !pc.currentRemoteDescription){
+      await pc.setRemoteDescription(data.answer);
+      setStatus("🔊 通話中");
+    }
+  });
+
+  /* ===== ICE ===== */
+  onSnapshot(candidatesRef, snap=>{
+    snap.docChanges().forEach(c=>{
+      if(c.type==="added"){
+        pc.addIceCandidate(c.doc.data());
+      }
+    });
+  });
+};
+</script>
+
+</body>
+</html>
